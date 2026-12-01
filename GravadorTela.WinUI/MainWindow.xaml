@@ -69,8 +69,29 @@
                     </ComboBox>
                 </StackPanel>
 
-                <!-- Fila: Audio -->
-                <CheckBox x:Name="AudioCheck" Grid.Row="2" Content="Grabar audio del sistema" />
+                <!-- Fila: Audio + area + cuenta atras -->
+                <StackPanel Grid.Row="2" Spacing="8">
+                    <StackPanel Orientation="Horizontal" Spacing="18">
+                        <CheckBox x:Name="AudioCheck" Content="Audio del sistema" />
+                        <CheckBox x:Name="MicCheck" Content="Micrófono" />
+                    </StackPanel>
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox x:Name="CountdownCheck" Grid.Column="0" Content="Cuenta atrás" VerticalAlignment="Center" />
+                        <ComboBox x:Name="CountdownBox" Grid.Column="1" SelectedIndex="1" VerticalAlignment="Center" MinWidth="70">
+                            <ComboBoxItem Content="3 s" />
+                            <ComboBoxItem Content="5 s" />
+                            <ComboBoxItem Content="10 s" />
+                        </ComboBox>
+                        <Button x:Name="CropButton" Grid.Column="3" Content="Recortar área…" Click="OnPickCrop" />
+                    </Grid>
+                    <TextBlock x:Name="CropLabel" Text="Área: pantalla completa" FontSize="11" Opacity="0.6" />
+                </StackPanel>
 
                 <!-- Fila: Carpeta -->
                 <StackPanel Grid.Row="3" Spacing="6">
