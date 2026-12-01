@@ -24,7 +24,6 @@ public sealed partial class MainWindow : Window
         _settings = Settings.Load();
 
         SetupModernTitleBar();
-        RestoreWindowPosition();
         SetWindowIcon();
 
         _outputFolder = _settings.OutputFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
@@ -33,7 +32,55 @@ public sealed partial class MainWindow : Window
         LoadMonitors();
         ApplySavedOptions();
 
-        AppWindow.Closing += (_, _) => SaveSettings();
+        // Restaurar posicion cuando la ventana ya existe (en el constructor no toma efecto).
+        Activated += OnFirstActivated;
+        AppWindow.Closing += OnClosing;
+
+        SetupTray();
+    }
+
+    private TrayIcon? _tray;
+    private bool _reallyExit;
+
+    private void SetupTray()
+    {
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var ico = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+        _tray = new TrayIcon(hwnd, "Grabador de Pantalla", ico);
+        _tray.ToggleRecord += () => DispatcherQueue.TryEnqueue(() => OnRecordClick(this, new RoutedEventArgs()));
+        _tray.ShowWindow += () => DispatcherQueue.TryEnqueue(ShowFromTray);
+        _tray.ExitApp += () => DispatcherQueue.TryEnqueue(() => { _reallyExit = true; Close(); });
+    }
+
+    private void ShowFromTray()
+    {
+        AppWin.Show();
+        Microsoft.UI.Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
+        this.Activate();
+    }
+
+    /// <summary>Al cerrar con la X, ocultar a la bandeja en vez de salir.</summary>
+    private void OnClosing(Microsoft.UI.Windowing.AppWindow sender,
+                           Microsoft.UI.Windowing.AppWindowClosingEventArgs e)
+    {
+        SaveSettings();
+        if (!_reallyExit)
+        {
+            e.Cancel = true;
+            AppWin.Hide();
+        }
+        else
+        {
+            _tray?.Dispose();
+        }
+    }
+
+    private bool _restored;
+    private void OnFirstActivated(object sender, WindowActivatedEventArgs e)
+    {
+        if (_restored) return;
+        _restored = true;
+        RestoreWindowPosition();
     }
 
     private Microsoft.UI.Windowing.AppWindow AppWin =>
@@ -45,8 +92,22 @@ public sealed partial class MainWindow : Window
         var w = _settings.WinWidth ?? 460;
         var h = _settings.WinHeight ?? 560;
         AppWin.Resize(new Windows.Graphics.SizeInt32(w, h));
+
         if (_settings.WinX is int x && _settings.WinY is int y)
-            AppWin.Move(new Windows.Graphics.PointInt32(x, y));
+        {
+            // Si la posicion guardada quedo fuera de las pantallas actuales, centra.
+            var area = Microsoft.UI.Windowing.DisplayArea.GetFromPoint(
+                new Windows.Graphics.PointInt32(x, y),
+                Microsoft.UI.Windowing.DisplayAreaFallback.Nearest);
+            var wa = area.WorkArea;
+            bool visible = x + 80 < wa.X + wa.Width && x + w - 80 > wa.X
+                        && y + 20 < wa.Y + wa.Height && y >= wa.Y - 4;
+            if (visible)
+                AppWin.Move(new Windows.Graphics.PointInt32(x, y));
+            else
+                AppWin.Move(new Windows.Graphics.PointInt32(
+                    wa.X + (wa.Width - w) / 2, wa.Y + (wa.Height - h) / 2));
+        }
     }
 
     private void SetWindowIcon()
@@ -188,6 +249,7 @@ public sealed partial class MainWindow : Window
     {
         RecText.Text = recording ? "Parar" : "Grabar";
         RecDot.CornerRadius = new CornerRadius(recording ? 2 : 7);
+        _tray?.SetRecording(recording);
         RecordButton.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
             recording
                 ? Windows.UI.Color.FromArgb(255, 90, 90, 96)
