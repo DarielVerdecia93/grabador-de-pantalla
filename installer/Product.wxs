@@ -2,11 +2,9 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define Version = "$(var.Version)" ?>
-
   <Package Name="Grabador de Pantalla"
            Manufacturer="Dariel Verdecia"
-           Version="$(var.Version)"
+           Version="1.0.0.0"
            UpgradeCode="7B1D2E9C-4A3F-4C21-9E6B-2F8A1C0D5E34"
            Scope="perMachine">
 
