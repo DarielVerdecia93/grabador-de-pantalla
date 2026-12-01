@@ -40,7 +40,9 @@ public sealed partial class MainWindow : Window
     }
 
     private TrayIcon? _tray;
+    private GlobalHotkey? _hotkey;
     private bool _reallyExit;
+    private Rect? _crop;
 
     private void SetupTray()
     {
@@ -50,6 +52,26 @@ public sealed partial class MainWindow : Window
         _tray.ToggleRecord += () => DispatcherQueue.TryEnqueue(() => OnRecordClick(this, new RoutedEventArgs()));
         _tray.ShowWindow += () => DispatcherQueue.TryEnqueue(ShowFromTray);
         _tray.ExitApp += () => DispatcherQueue.TryEnqueue(() => { _reallyExit = true; Close(); });
+
+        // Atajo global Ctrl+Alt+R: iniciar/parar aunque la app este oculta.
+        _hotkey = new GlobalHotkey(hwnd);
+        _hotkey.Pressed += () => DispatcherQueue.TryEnqueue(() => OnRecordClick(this, new RoutedEventArgs()));
+    }
+
+    private async void OnPickCrop(object sender, RoutedEventArgs e)
+    {
+        int monitor = MonitorBox.SelectedIndex >= 0 ? MonitorBox.SelectedIndex : 0;
+        if (monitor >= _displays.Count) return;
+
+        var overlay = new CropOverlayWindow(monitor, _displays[monitor]);
+        var tcs = new TaskCompletionSource();
+        overlay.Finished += () => tcs.TrySetResult();
+        await tcs.Task;
+
+        _crop = overlay.Result;
+        CropLabel.Text = _crop is { } c
+            ? $"Área: {c.Width}×{c.Height} en ({c.X},{c.Y})"
+            : "Área: pantalla completa";
     }
 
     private void ShowFromTray()
@@ -71,6 +93,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
+            _hotkey?.Dispose();
             _tray?.Dispose();
         }
     }
@@ -127,7 +150,10 @@ public sealed partial class MainWindow : Window
 
         FpsBox.SelectedIndex = _settings.Fps switch { 24 => 0, 60 => 2, _ => 1 };
         AudioCheck.IsChecked = _settings.CaptureAudio;
+        MicCheck.IsChecked = _settings.CaptureMic;
         EncoderBox.SelectedIndex = (int)_settings.EncoderMode is >= 0 and <= 2 ? (int)_settings.EncoderMode : 0;
+        CountdownCheck.IsChecked = _settings.Countdown;
+        CountdownBox.SelectedIndex = _settings.CountdownIndex is >= 0 and <= 2 ? _settings.CountdownIndex : 1;
     }
 
     private void SaveSettings()
@@ -143,8 +169,11 @@ public sealed partial class MainWindow : Window
             _settings.MonitorIndex = MonitorBox.SelectedIndex;
             _settings.Fps = int.Parse((string)((ComboBoxItem)FpsBox.SelectedItem).Content);
             _settings.CaptureAudio = AudioCheck.IsChecked == true;
+            _settings.CaptureMic = MicCheck.IsChecked == true;
             _settings.OutputFolder = _outputFolder;
             _settings.EncoderMode = (EncoderMode)EncoderBox.SelectedIndex;
+            _settings.Countdown = CountdownCheck.IsChecked == true;
+            _settings.CountdownIndex = CountdownBox.SelectedIndex;
             _settings.Save();
         }
         catch { }
@@ -192,20 +221,36 @@ public sealed partial class MainWindow : Window
         else StopRecording();
     }
 
-    private void StartRecording()
+    private async void StartRecording()
     {
+        // Cuenta atras opcional antes de empezar.
+        if (CountdownCheck.IsChecked == true)
+        {
+            int secs = CountdownBox.SelectedIndex switch { 0 => 3, 2 => 10, _ => 5 };
+            SetOptionsEnabled(false);
+            RecordButton.IsEnabled = false;
+            for (int s = secs; s > 0; s--)
+            {
+                RecText.Text = s.ToString();
+                StatusLabel.Text = $"Empieza en {s}…";
+                await Task.Delay(1000);
+            }
+            RecordButton.IsEnabled = true;
+        }
+
         try
         {
             int fps = int.Parse((string)((ComboBoxItem)FpsBox.SelectedItem).Content);
             int monitor = MonitorBox.SelectedIndex >= 0 ? _displays[MonitorBox.SelectedIndex].Index : 0;
-            bool audio = AudioCheck.IsChecked == true;
+            bool sysAudio = AudioCheck.IsChecked == true;
+            bool mic = MicCheck.IsChecked == true;
             var mode = (EncoderMode)EncoderBox.SelectedIndex;
 
             Directory.CreateDirectory(_outputFolder);
             _currentFile = Path.Combine(_outputFolder, $"Grabacion_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
 
             _recorder = new ScreenRecorder();
-            _recorder.Start(_currentFile, fps, monitor, audio, mode);
+            _recorder.Start(_currentFile, fps, monitor, sysAudio, mic, mode, _crop);
 
             _isRecording = true;
             SetRecordingVisual(true);
@@ -262,7 +307,11 @@ public sealed partial class MainWindow : Window
         MonitorBox.IsEnabled = on;
         FolderButton.IsEnabled = on;
         AudioCheck.IsEnabled = on;
+        MicCheck.IsEnabled = on;
         EncoderBox.IsEnabled = on;
+        CountdownCheck.IsEnabled = on;
+        CountdownBox.IsEnabled = on;
+        CropButton.IsEnabled = on;
     }
 
     private void CleanupAfterError()

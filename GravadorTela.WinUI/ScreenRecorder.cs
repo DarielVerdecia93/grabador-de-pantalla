@@ -22,10 +22,18 @@ public sealed class ScreenRecorder : IDisposable
     private Stream _ffmpegIn = null!;
     private byte[] _frameBuffer = Array.Empty<byte>();
 
-    private AudioLoopback? _audio;
-    private System.IO.Pipes.NamedPipeServerStream? _audioPipe;
-    private string _audioPipeName = "";
-    private bool _captureAudio;
+    // Fuentes de audio: sistema (loopback) y/o microfono.
+    private sealed class AudioSource
+    {
+        public AudioLoopback Cap = null!;
+        public System.IO.Pipes.NamedPipeServerStream Pipe = null!;
+        public string PipeName = "";
+        public int Rate, Channels, Bits;
+        public bool IsFloat;
+    }
+    private readonly List<AudioSource> _audioSources = new();
+    private bool _captureSystemAudio;
+    private bool _captureMic;
 
     private int _width;
     private int _height;
@@ -43,16 +51,20 @@ public sealed class ScreenRecorder : IDisposable
 
     private const int DXGI_ERROR_WAIT_TIMEOUT = unchecked((int)0x887A0027);
 
-    public void Start(string outputPath, int fps = 30, int monitorIndex = 0, bool captureAudio = false,
-        EncoderMode encoderMode = EncoderMode.Auto)
+    public void Start(string outputPath, int fps = 30, int monitorIndex = 0,
+        bool captureSystemAudio = false, bool captureMic = false,
+        EncoderMode encoderMode = EncoderMode.Auto, Rect? cropArea = null)
     {
         _fps = fps;
-        _captureAudio = captureAudio;
+        _captureSystemAudio = captureSystemAudio;
+        _captureMic = captureMic;
         _encoderMode = encoderMode;
+        _crop = cropArea;
         CreateCapture(monitorIndex);
-        if (_captureAudio) SetupAudio();
+        if (_captureSystemAudio) SetupAudio(systemAudio: true);
+        if (_captureMic) SetupAudio(systemAudio: false);
         StartFfmpeg(outputPath);
-        if (_captureAudio) StartAudioFeed();
+        StartAudioFeeds();
 
         _running = true;
         _thread = new Thread(CaptureLoop) { IsBackground = true, Name = "Captura" };
@@ -60,51 +72,47 @@ public sealed class ScreenRecorder : IDisposable
     }
 
     private EncoderMode _encoderMode = EncoderMode.Auto;
+    private Rect? _crop;
 
-    // Formato de audio detectado del mezclador WASAPI (para pasarlo a FFmpeg).
-    private int _audioRate, _audioChannels, _audioBits;
-    private bool _audioIsFloat;
-
-    private void SetupAudio()
+    private void SetupAudio(bool systemAudio)
     {
         try
         {
-            _audio = new AudioLoopback();
-            _audio.Start();
-            _audioRate = _audio.SampleRate;
-            _audioChannels = _audio.Channels;
-            _audioBits = _audio.BitsPerSample;
-            _audioIsFloat = _audioBits == 32; // el mix de WASAPI suele ser float32
-            _audioPipeName = "gravador_audio_" + Guid.NewGuid().ToString("N");
-            _audioPipe = new System.IO.Pipes.NamedPipeServerStream(
-                _audioPipeName, System.IO.Pipes.PipeDirection.Out, 1,
+            var cap = new AudioLoopback();
+            cap.Start(systemAudio);
+            var src = new AudioSource
+            {
+                Cap = cap,
+                Rate = cap.SampleRate,
+                Channels = cap.Channels,
+                Bits = cap.BitsPerSample,
+                IsFloat = cap.BitsPerSample == 32,
+                PipeName = $"gravador_{(systemAudio ? "sys" : "mic")}_" + Guid.NewGuid().ToString("N")
+            };
+            src.Pipe = new System.IO.Pipes.NamedPipeServerStream(
+                src.PipeName, System.IO.Pipes.PipeDirection.Out, 1,
                 System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+            _audioSources.Add(src);
         }
         catch (Exception ex)
         {
-            LastError = "audio setup: " + ex.Message;
-            _captureAudio = false;
-            _audio?.Dispose();
-            _audio = null;
+            LastError = (systemAudio ? "audio sistema: " : "microfono: ") + ex.Message;
+            if (systemAudio) _captureSystemAudio = false; else _captureMic = false;
         }
     }
 
-    private void StartAudioFeed()
+    private void StartAudioFeeds()
     {
-        if (_audio == null || _audioPipe == null) return;
-
-        // FFmpeg (como cliente) se conectara al pipe; esperamos esa conexion en segundo plano.
-        var waitConnect = _audioPipe.WaitForConnectionAsync();
-
-        _audio.DataAvailable += block =>
+        foreach (var src in _audioSources)
         {
-            try
+            _ = src.Pipe.WaitForConnectionAsync();
+            var s = src;
+            s.Cap.DataAvailable += block =>
             {
-                if (_audioPipe is { IsConnected: true })
-                    _audioPipe.Write(block, 0, block.Length);
-            }
-            catch { /* FFmpeg cerro el pipe al finalizar */ }
-        };
+                try { if (s.Pipe.IsConnected) s.Pipe.Write(block, 0, block.Length); }
+                catch { /* FFmpeg cerro el pipe */ }
+            };
+        }
     }
 
     private void CreateCapture(int monitorIndex)
@@ -171,25 +179,46 @@ public sealed class ScreenRecorder : IDisposable
             _ => "-preset veryfast -crf 22"
         };
 
-        // Entrada: rawvideo BGRA desde stdin. Salida: MP4 H.264 yuv420p.
-        string audioInput = "";
-        string audioMap = "";
-        string audioCodec = "";
-        if (_captureAudio && _audioPipe != null)
+        // --- Entradas de audio (0 = video stdin; 1.. = cada fuente de audio) ---
+        var audioInputs = new System.Text.StringBuilder();
+        foreach (var src in _audioSources)
         {
-            string sampleFmt = _audioIsFloat ? "f32le" : (_audioBits == 16 ? "s16le" : "s32le");
-            audioInput =
-                $"-f {sampleFmt} -ar {_audioRate} -ac {_audioChannels} -i \\\\.\\pipe\\{_audioPipeName} ";
+            string fmt = src.IsFloat ? "f32le" : (src.Bits == 16 ? "s16le" : "s32le");
+            audioInputs.Append(
+                $"-f {fmt} -ar {src.Rate} -ac {src.Channels} -i \\\\.\\pipe\\{src.PipeName} ");
+        }
+
+        // --- Filtro de video: recorte opcional ---
+        string vFilter = "";
+        if (_crop is { } c)
+            vFilter = $"-vf crop={c.Width}:{c.Height}:{c.X}:{c.Y} ";
+
+        // --- Mapeo y mezcla de audio ---
+        string audioMap, audioCodec = "";
+        int n = _audioSources.Count;
+        if (n == 0)
+        {
+            audioMap = "-map 0:v:0 ";
+        }
+        else if (n == 1)
+        {
             audioMap = "-map 0:v:0 -map 1:a:0 ";
+            audioCodec = "-c:a aac -b:a 192k ";
+        }
+        else
+        {
+            // Dos fuentes (sistema + microfono) -> amix en una sola pista.
+            audioMap = "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=longest[aout]\" " +
+                       "-map 0:v:0 -map \"[aout]\" ";
             audioCodec = "-c:a aac -b:a 192k ";
         }
 
         string args =
             $"-y -hide_banner -loglevel error " +
             $"-f rawvideo -pixel_format bgra -video_size {_width}x{_height} -framerate {_fps} -i - " +
-            audioInput +
+            audioInputs +
             audioMap +
-            $"-c:v {codec} {encParams} -pix_fmt yuv420p {audioCodec}-movflags +faststart " +
+            $"-c:v {codec} {encParams} {vFilter}-pix_fmt yuv420p {audioCodec}-movflags +faststart " +
             $"\"{outputPath}\"";
 
         var psi = new ProcessStartInfo(ffmpeg, args)
@@ -300,10 +329,13 @@ public sealed class ScreenRecorder : IDisposable
         _running = false;
         _thread?.Join(5000);
 
-        // Para el audio y cierra su pipe para que FFmpeg vea fin de ambas entradas.
-        try { _audio?.Stop(); } catch { }
-        if (_audio?.LastError != null && LastError == null) LastError = _audio.LastError;
-        try { _audioPipe?.Dispose(); } catch { }
+        // Para cada fuente de audio y cierra su pipe para que FFmpeg vea el fin.
+        foreach (var src in _audioSources)
+        {
+            try { src.Cap.Stop(); } catch { }
+            if (src.Cap.LastError != null && LastError == null) LastError = src.Cap.LastError;
+            try { src.Pipe.Dispose(); } catch { }
+        }
 
         // Cierra stdin para que FFmpeg finalice y escriba el MP4.
         try { _ffmpegIn?.Flush(); _ffmpegIn?.Close(); } catch { }
@@ -315,7 +347,7 @@ public sealed class ScreenRecorder : IDisposable
         _device?.Dispose();
         try { if (_ffmpeg is { HasExited: false }) _ffmpeg.Kill(); } catch { }
         _ffmpeg?.Dispose();
-        _audio?.Dispose();
+        foreach (var src in _audioSources) { try { src.Cap.Dispose(); } catch { } }
     }
 
     public void Dispose() => Stop();

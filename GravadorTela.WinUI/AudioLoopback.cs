@@ -26,10 +26,12 @@ public sealed class AudioLoopback : IDisposable
     private const uint AUDCLNT_SHAREMODE_SHARED = 0;
     private const uint AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
 
-    public void Start()
+    /// <summary>true = audio del sistema (loopback); false = microfono (captura).</summary>
+    public void Start(bool systemAudio = true)
     {
         var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-        enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eConsole, out var device);
+        var flow = systemAudio ? EDataFlow.eRender : EDataFlow.eCapture;
+        enumerator.GetDefaultAudioEndpoint(flow, ERole.eConsole, out var device);
 
         var iidAudioClient = typeof(IAudioClient).GUID;
         device.Activate(ref iidAudioClient, 0, IntPtr.Zero, out var clientObj);
@@ -41,7 +43,9 @@ public sealed class AudioLoopback : IDisposable
         Channels = wf.nChannels;
         BitsPerSample = wf.wBitsPerSample;
 
-        _client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        // Loopback solo aplica a render (sistema). Para microfono no lleva el flag.
+        uint flags = systemAudio ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0;
+        _client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags,
             REFTIMES_PER_SEC, 0, pFormat, IntPtr.Zero);
 
         var iidCapture = typeof(IAudioCaptureClient).GUID;

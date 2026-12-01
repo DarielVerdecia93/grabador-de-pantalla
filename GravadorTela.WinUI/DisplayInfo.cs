@@ -8,6 +8,9 @@ public sealed record DisplayInfo(int Index, string Name, int Width, int Height)
     public string Display => $"{Name} ({Width}x{Height})";
 }
 
+/// <summary>Área a recortar dentro del monitor (en píxeles, relativa al monitor).</summary>
+public readonly record struct Rect(int X, int Y, int Width, int Height);
+
 /// <summary>Enumera los monitores conectados via DXGI.</summary>
 public static class DisplayEnumerator
 {

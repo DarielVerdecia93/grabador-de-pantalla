@@ -19,8 +19,11 @@ public sealed class Settings
     public int MonitorIndex { get; set; }
     public int Fps { get; set; } = 30;
     public bool CaptureAudio { get; set; }
+    public bool CaptureMic { get; set; }
     public string? OutputFolder { get; set; }
     public EncoderMode EncoderMode { get; set; } = EncoderMode.Auto;
+    public bool Countdown { get; set; }
+    public int CountdownIndex { get; set; } = 1;
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
