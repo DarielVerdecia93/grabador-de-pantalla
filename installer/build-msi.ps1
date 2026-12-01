@@ -19,9 +19,14 @@ dotnet publish $proj -c Release -r win-x64 --self-contained true
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $msi = Join-Path $dist "GrabadorDePantalla-$Version.msi"
 
-Write-Host "==> Construyendo MSI..."
+# WiX exige version numerica x.y.z(.w). Normaliza (quita sufijos como -beta).
+$msiVersion = ($Version -replace '[^0-9.].*$','')
+if (-not $msiVersion) { $msiVersion = "1.0.0" }
+
+Write-Host "==> Construyendo MSI (version $msiVersion)..."
 wix build (Join-Path $root "installer\Product.wxs") `
     -d "PublishDir=$pub" `
+    -d "Version=$msiVersion" `
     -ext WixToolset.UI.wixext `
     -arch x64 `
     -o $msi

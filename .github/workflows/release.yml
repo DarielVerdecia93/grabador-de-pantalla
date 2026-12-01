@@ -1,0 +1,62 @@
+name: Release MSI
+
+# Al hacer push a main, compila, genera el MSI y publica un release versionado.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'GravadorTela.WinUI/**'
+      - 'installer/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:   # permite lanzarlo a mano desde la pestaña Actions
+
+permissions:
+  contents: write      # necesario para crear tags y releases
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Calcular versión
+        id: ver
+        shell: pwsh
+        run: |
+          $version = "1.0.$($env:GITHUB_RUN_NUMBER)"
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+          echo "tag=v$version" >> $env:GITHUB_OUTPUT
+          echo "Versión: $version"
+
+      - name: Instalar WiX v6 + extensión UI
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 6.0.1
+          wix extension add -g WixToolset.UI.wixext/6.0.1
+
+      - name: Publicar y generar MSI
+        shell: pwsh
+        run: pwsh installer/build-msi.ps1 -Version ${{ steps.ver.outputs.version }}
+
+      - name: Crear release y subir el MSI
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Grabador de Pantalla ${{ steps.ver.outputs.version }}
+          body: |
+            Release automático desde `main`.
+
+            Grabador de pantalla para Windows acelerado por GPU (AMD/NVIDIA/Intel),
+            con audio del sistema y micrófono, recorte de área, cuenta atrás,
+            atajo global (Ctrl+Alt+R) e icono en la bandeja.
+
+            Descarga el `.msi`, ejecútalo e instala. Incluye .NET, no requiere nada más.
+          files: dist/GrabadorDePantalla-${{ steps.ver.outputs.version }}.msi
+          fail_on_unmatched_files: true
